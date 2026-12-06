@@ -727,6 +727,49 @@
           });
         }
 
+        // tikwm とは別サービスの取得API。tikwm が回線（IP）を 403 で弾く場合の予備経路。
+        // 応答形式が tikwm と違うため、既存の表示形式にマッピングして返す。
+        function trySiputzx(url) {
+          var api = "https://api.siputzx.my.id/api/d/tiktok?url=" + encodeURIComponent(url);
+          return fetchWithTimeout(api, { headers: { "Accept": "application/json" } }, 20000)
+            .then(function (r) {
+              if (!r.ok) {
+                var he = new Error("HTTP " + r.status);
+                he.kind = "http";
+                he.status = r.status;
+                throw he;
+              }
+              return r.json().then(null, function () {
+                var pe = new Error("応答を読み取れませんでした");
+                pe.kind = "parse";
+                throw pe;
+              });
+            })
+            .then(function (json) {
+              if (!json || json.status !== true || !json.data) {
+                var ae = new Error("予備の取得サービスから失敗が返ってきました");
+                ae.kind = "api";
+                ae.apiMsg = "";
+                throw ae;
+              }
+              var d = json.data;
+              var v = d.video || {};
+              var music = d.music || {};
+              return {
+                id: d.id || "",
+                title: d.description || "",
+                cover: d.cover || "",
+                play: (v.sd && v.sd.url) || "",
+                hdplay: (v.hd && v.hd.url) || "",
+                wmplay: (v.watermark && v.watermark.url) || "",
+                images: d.images || [],
+                music: music.url || "",
+                music_info: music.url ? { play: music.url, title: music.title || "" } : null,
+                author: { nickname: d.author || "", unique_id: d.username || "", avatar: "" }
+              };
+            });
+        }
+
         function describeError(err) {
           if (err && err.kind === "api") {
             return {
@@ -742,7 +785,7 @@
             };
           }
           return {
-            text: "取得サービス（tikwm.com）に接続できませんでした。コンテンツブロッカーやiCloudプライベートリレー、通信環境によって接続が止められることがあります。ブロッカーをオフにする、Wi-Fiとモバイル回線を切り替えるなどして、再試行してください。",
+            text: "取得サービスに接続できませんでした（複数の経路を試しました）。コンテンツブロッカーやiCloudプライベートリレー、通信環境によって接続が止められることがあります。ブロッカーをオフにする、Wi-Fiとモバイル回線を切り替えるなどして、再試行してください。",
             retry: true
           };
         }
@@ -777,6 +820,10 @@
           }
 
           attempt()
+            .then(null, function () {
+              // tikwm の3経路がすべて失敗したら（回線側の 403 ブロック等）、別サービスで再試行する
+              return trySiputzx(url);
+            })
             .then(function (data) {
               current = data;
               renderResult(current);
