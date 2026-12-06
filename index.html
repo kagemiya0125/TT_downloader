@@ -145,6 +145,11 @@
       }
       .msg.show { display: block; }
       .msg.error { background: var(--err-bg); border: 1px solid var(--err-line); color: var(--err-ink); }
+      .retry-btn {
+        display: block; margin-top: 10px; border: 1px solid var(--err-line); background: transparent;
+        color: var(--err-ink); font-weight: 700; border-radius: 8px; padding: 8px 18px; cursor: pointer; min-height: 40px;
+      }
+      .retry-btn:hover { filter: brightness(1.05); }
 
       /* ---------- result ---------- */
       .result { max-width: 820px; margin: 22px auto 0; display: none; }
@@ -505,7 +510,7 @@
           </details>
           <details class="faq">
             <summary>うまくダウンロードできないときは？</summary>
-            <p>動画が非公開・削除済みの場合や、短縮URLの有効期限が切れている場合は取得できません。TikTokアプリで動画が開けることを確認し、「共有」→「リンクをコピー」から取り直したURLで再度お試しください。</p>
+            <p>動画が非公開・削除済みの場合や、短縮URLの有効期限が切れている場合は取得できません。TikTokアプリで動画が開けることを確認し、「共有」→「リンクをコピー」から取り直したURLで再度お試しください。「接続できませんでした」と表示される場合は、コンテンツブロッカーやiCloudプライベートリレーが取得サービスへの接続を止めていることがあります。ブロッカーをオフにするか、回線を切り替えて再試行してください。</p>
           </details>
         </div>
       </section>
@@ -550,6 +555,7 @@
         var mode = "video";
         var current = null;
         var historyData = [];
+        var lastUrl = "";
 
         var MODE_TEXT = {
           video: { title: "TikTok 動画をダウンロード", btn: "動画をダウンロード" },
@@ -603,8 +609,22 @@
           input.focus();
         });
 
-        function showError(text) {
-          msgBox.textContent = text;
+        function showError(text, canRetry) {
+          msgBox.innerHTML = "";
+          var span = document.createElement("span");
+          span.textContent = text;
+          msgBox.appendChild(span);
+          if (canRetry) {
+            var rb = document.createElement("button");
+            rb.type = "button";
+            rb.className = "retry-btn";
+            rb.textContent = "再試行する";
+            rb.addEventListener("click", function () {
+              hideMsg();
+              if (lastUrl) fetchVideo(lastUrl);
+            });
+            msgBox.appendChild(rb);
+          }
           msgBox.className = "msg show error";
         }
         function hideMsg() {
@@ -656,7 +676,79 @@
           fetchVideo(url);
         });
 
+        function fetchWithTimeout(url, options, timeoutMs) {
+          var ctrl = ("AbortController" in window) ? new AbortController() : null;
+          var timer = null;
+          if (ctrl) {
+            options = options || {};
+            options.signal = ctrl.signal;
+            timer = setTimeout(function () { ctrl.abort(); }, timeoutMs);
+          }
+          function clear() { if (timer) clearTimeout(timer); }
+          return fetch(url, options).then(function (r) {
+            clear();
+            return r;
+          }, function (err) {
+            clear();
+            throw err;
+          });
+        }
+
+        function tryRoute(route, url) {
+          var req;
+          if (route.method === "POST") {
+            req = fetchWithTimeout(route.url, {
+              method: "POST",
+              headers: { "Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json" },
+              body: "url=" + encodeURIComponent(url) + "&hd=1"
+            }, 15000);
+          } else {
+            req = fetchWithTimeout(route.url + "?url=" + encodeURIComponent(url) + "&hd=1",
+              { headers: { "Accept": "application/json" } }, 15000);
+          }
+          return req.then(function (r) {
+            if (!r.ok) {
+              var he = new Error("HTTP " + r.status);
+              he.kind = "http";
+              he.status = r.status;
+              throw he;
+            }
+            return r.json().then(null, function () {
+              var pe = new Error("応答を読み取れませんでした");
+              pe.kind = "parse";
+              throw pe;
+            });
+          }).then(function (json) {
+            if (json && json.code === 0 && json.data) return json.data;
+            var ae = new Error((json && json.msg) || "不明なエラー");
+            ae.kind = "api";
+            ae.apiMsg = (json && json.msg) || "";
+            throw ae;
+          });
+        }
+
+        function describeError(err) {
+          if (err && err.kind === "api") {
+            return {
+              text: "動画を取得できませんでした。取得サービスの応答：" + (err.apiMsg ? "「" + err.apiMsg + "」" : "エラー") +
+                "。非公開・削除済みの動画か、URLが正しくない可能性があります。TikTokアプリで「共有」→「リンクをコピー」から取り直したURLで再度お試しください。",
+              retry: false
+            };
+          }
+          if (err && err.kind === "http") {
+            return {
+              text: "動画を取得できませんでした（HTTP " + err.status + "）。取得サービスが混み合っている可能性があります。少し待ってから再試行してください。",
+              retry: true
+            };
+          }
+          return {
+            text: "取得サービス（tikwm.com）に接続できませんでした。コンテンツブロッカーやiCloudプライベートリレー、通信環境によって接続が止められることがあります。ブロッカーをオフにする、Wi-Fiとモバイル回線を切り替えるなどして、再試行してください。",
+            retry: true
+          };
+        }
+
         function fetchVideo(url) {
+          lastUrl = url;
           fetchBtn.disabled = true;
           var original = fetchBtn.innerHTML;
           fetchBtn.innerHTML = "";
@@ -666,22 +758,33 @@
           fetchBtn.appendChild(document.createTextNode(" 取得中…"));
           result.classList.remove("show");
 
-          var api = "https://www.tikwm.com/api/?url=" + encodeURIComponent(url) + "&hd=1";
-          fetch(api, { headers: { "Accept": "application/json" } })
-            .then(function (r) {
-              if (!r.ok) throw new Error("http " + r.status);
-              return r.json();
-            })
-            .then(function (json) {
-              if (!json || json.code !== 0 || !json.data) {
-                throw new Error((json && json.msg) || "parse failed");
-              }
-              current = json.data;
+          // 経路によって接続が止められる場合があるため、GET → POST → 別ホストGET の順に試す
+          var routes = [
+            { method: "GET", url: "https://www.tikwm.com/api/" },
+            { method: "POST", url: "https://www.tikwm.com/api/" },
+            { method: "GET", url: "https://tikwm.com/api/" }
+          ];
+          var lastErr = null;
+          var idx = 0;
+          function attempt() {
+            if (idx >= routes.length) throw lastErr || new Error("failed");
+            var route = routes[idx];
+            idx += 1;
+            return tryRoute(route, url).then(null, function (err) {
+              lastErr = err;
+              return attempt();
+            });
+          }
+
+          attempt()
+            .then(function (data) {
+              current = data;
               renderResult(current);
               addHistory(current);
             })
-            .catch(function () {
-              showError("動画を取得できませんでした。非公開・削除済みの動画、またはURLが正しくない可能性があります。TikTokアプリで「共有」→「リンクをコピー」から取り直したURLで再度お試しください。");
+            .catch(function (err) {
+              var info = describeError(err);
+              showError(info.text, info.retry);
             })
             .then(function () {
               fetchBtn.disabled = false;
