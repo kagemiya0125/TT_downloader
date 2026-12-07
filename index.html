@@ -176,7 +176,7 @@
         border-radius: 10px; padding: 10px 14px; cursor: pointer; min-height: 52px;
       }
       .dl-item:hover { border-color: var(--accent); }
-      .dl-item:disabled { opacity: .6; cursor: wait; }
+      a.dl-item { text-decoration: none; }
       .dl-item .grow { flex: 1; min-width: 0; }
       .dl-item .label { font-weight: 700; font-size: .95rem; display: block; line-height: 1.4; }
       .dl-item .sub { font-size: .8rem; color: var(--ink-3); display: block; line-height: 1.4; }
@@ -193,11 +193,11 @@
       .photo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 10px; }
       .photo-cell { position: relative; border-radius: 10px; overflow: hidden; border: 1px solid var(--line); }
       .photo-cell img { width: 100%; aspect-ratio: 3 / 4; object-fit: cover; display: block; }
-      .photo-cell button {
+      .photo-cell a.save-link {
         position: absolute; left: 0; right: 0; bottom: 0; border: 0; cursor: pointer;
         background: rgba(10, 12, 14, .72); color: #fff; font-size: .8rem; font-weight: 700; padding: 8px 4px; min-height: 36px;
+        display: flex; align-items: center; justify-content: center; text-decoration: none;
       }
-      .photo-cell button:disabled { opacity: .6; }
       .again { margin-top: 14px; text-align: right; }
       .again button { border: 0; background: none; color: var(--ink-3); cursor: pointer; font-size: .88rem; padding: 8px 6px; min-height: 36px; }
       .again button:hover { color: var(--ink); }
@@ -881,18 +881,20 @@
         }
 
         function makeItem(opts) {
-          var btn = document.createElement("button");
-          btn.type = "button";
-          btn.className = "dl-item" + (opts.recommended ? " recommended" : "");
-          btn.innerHTML =
+          // 保存先ファイルには CORS ヘッダーが無く fetch() で Blob 化できないため、
+          // ボタンではなく実リンクとして直接遷移させる（ダウンロード形式で返るため Safari が保存する）。
+          // 非同期の window.open フォールバックは iOS Safari のポップアップブロックで無反応になるので使わない。
+          var a = document.createElement("a");
+          a.className = "dl-item" + (opts.recommended ? " recommended" : "");
+          a.href = opts.url;
+          a.target = "_blank";
+          a.rel = "noopener";
+          a.innerHTML =
             downloadIcon() +
             '<span class="grow"><span class="label">' + esc(opts.label) + "</span>" +
             (opts.sub ? '<span class="sub">' + esc(opts.sub) + "</span>" : "") + "</span>" +
             (opts.recommended ? '<span class="badge">おすすめ</span>' : "");
-          btn.addEventListener("click", function () {
-            saveFile(btn, opts.url, opts.filename, opts.label);
-          });
-          return btn;
+          return a;
         }
 
         function renderDownloads(d) {
@@ -912,6 +914,13 @@
             it.recommended = it.key === recKey;
             dlList.appendChild(makeItem(it));
           });
+          if (items.length) {
+            var dlNote = document.createElement("p");
+            dlNote.className = "meta";
+            dlNote.style.margin = "2px 0 0";
+            dlNote.textContent = "タップすると新しいタブで開いて保存が始まります。動画がそのまま再生された場合は、再生画面の共有ボタンから「ビデオを保存」または「ファイルに保存」を選んでください。";
+            dlList.appendChild(dlNote);
+          }
           if (mode === "photo" && d.images && d.images.length) {
             // 写真モードでは写真リストへ誘導
             var note = document.createElement("p");
@@ -933,12 +942,12 @@
               img.src = src;
               img.alt = "写真 " + (i + 1);
               img.loading = "lazy";
-              var b = document.createElement("button");
-              b.type = "button";
+              var b = document.createElement("a");
+              b.className = "save-link";
+              b.href = src;
+              b.target = "_blank";
+              b.rel = "noopener";
               b.textContent = "写真" + (i + 1) + "を保存";
-              b.addEventListener("click", function () {
-                saveFile(b, src, "tiktok_" + (d.id || "photo") + "_" + (i + 1) + ".jpg", "写真" + (i + 1));
-              });
               cell.appendChild(img);
               cell.appendChild(b);
               photoGrid.appendChild(cell);
@@ -946,42 +955,6 @@
           } else {
             photoBox.hidden = true;
           }
-        }
-
-        function saveFile(btn, url, filename, label) {
-          if (!url) return;
-          var labelEl = btn.querySelector(".label");
-          var origText = labelEl ? labelEl.textContent : btn.textContent;
-          btn.disabled = true;
-          if (labelEl) labelEl.textContent = "ダウンロード中…";
-          else btn.textContent = "ダウンロード中…";
-
-          function done() {
-            btn.disabled = false;
-            if (labelEl) labelEl.textContent = origText;
-            else btn.textContent = origText;
-          }
-          function openFallback() {
-            window.open(url, "_blank", "noopener");
-            done();
-          }
-          fetch(url)
-            .then(function (r) {
-              if (!r.ok) throw new Error("http " + r.status);
-              return r.blob();
-            })
-            .then(function (blob) {
-              var objUrl = URL.createObjectURL(blob);
-              var a = document.createElement("a");
-              a.href = objUrl;
-              a.download = filename;
-              document.body.appendChild(a);
-              a.click();
-              a.remove();
-              setTimeout(function () { URL.revokeObjectURL(objUrl); }, 4000);
-              done();
-            })
-            .catch(openFallback);
         }
 
         function addHistory(d) {
